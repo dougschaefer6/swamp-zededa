@@ -1,0 +1,20 @@
+manifestVersion: 1
+name: "@dougschaefer/zededa"
+version: "2026.12.14.2"
+description: "Manage a ZEDEDA Cloud (ZEDCloud) tenant and the EVE-OS edge nodes it controls, over the ZEDCloud REST API. Bearer auth with a vault-resolved session token, plus a two-step token-exchange method for rotating it before its 90-day expiry. Read controller and tenant status, sweep the whole object graph in one fan-out inventory call, list and inspect edge nodes with fleet-wide health rollup, and read app instances, logs, events, and time-series metrics. Onboard nodes zero-touch by minting a single-use EVE-OS installer bound to one node, drive node lifecycle (activate, deactivate, reboot, prepare-power-off, offboard), open EdgeView remote-access sessions, run EVE-OS base image upgrades, deploy and control application instances, create node-local network instances, and reach any other endpoint through a generic authenticated passthrough."
+license: MIT
+repository: https://github.com/dougschaefer6/swamp-zededa
+additionalFiles:
+  - README.md
+  - LICENSE.txt
+labels:
+  - zededa
+  - eve-os
+  - lf-edge
+  - edge-computing
+  - iot
+  - hypervisor
+  - fleet-management
+  - rest
+models:
+  - zededa/zededa.ts
