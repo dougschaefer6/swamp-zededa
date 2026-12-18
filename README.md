@@ -2,8 +2,8 @@
 
 Run a fleet of edge computers you never have to visit. Register a node before
 the hardware ships, let it claim itself on first boot, deploy VMs and containers
-onto it, watch its health, and upgrade its operating system — all through one
-API, against machines that have no inbound ports open at all.
+onto it, watch its health, and upgrade its operating system, all through one
+API and against machines that have no inbound ports open at all.
 
 This model wraps **ZEDEDA Cloud** (ZEDCloud), the commercial controller for
 **EVE-OS**, the LF Edge bare-metal hypervisor ZEDEDA contributed in 2019. EVE-OS
@@ -11,15 +11,17 @@ runs both VMs (KVM/Xen) and OCI containers as "app instances" on edge hardware,
 with TPM-backed node identity, measured boot, no local login, and **no inbound
 ports**: nodes dial out to the controller and pull declarative desired state.
 
-That security model is exactly why this is a model rather than a set of scripts.
-There is no device to SSH into and no port to reach — ZEDCloud is the only
-surface where edge state can be read or changed, so the controller API is the
-right seam, and everything a node does is already declarative desired state.
+That security model is exactly why I built this as a model rather than a set of
+scripts. There is no device to SSH into and no port to reach, which leaves
+ZEDCloud as the only surface where edge state can be read or changed, so the
+controller API is the right seam, and everything a node does is already
+declarative desired state.
 
 ## Authentication
 
 Every call carries `Authorization: Bearer <session token>`, and the important
-word is **session** — this is a rotating credential, not a permanent API key.
+word is **session**, because this is a rotating credential rather than a
+permanent API key.
 ZEDCloud issues it through a two-step exchange:
 
 1. `POST /v1/login` with `{usernameAtRealm, password}` returns a long-lived
@@ -47,7 +49,7 @@ curl -sS -X POST https://zedcontrol.zededa.net/api/v1/sessions/token/self \
   -d "{\"enterpriseId\":\"$ENT\",\"expires\":7776000}" | jq -r .token.base64
 ```
 
-The API is rooted at `/api` on the controller host —
+The API is rooted at `/api` on the controller host, which is
 `https://zedcontrol.zededa.net` for the shared US cluster, or
 `https://zedcontrol.<cluster>.zededa.net` for a dedicated one. Live Swagger is
 served at `/api/v1/docs/` on the same host (the Authorize box wants a literal
@@ -55,6 +57,10 @@ served at `/api/v1/docs/` on the same host (the Authorize box wants a literal
 newer ones under `/v2/...`.
 
 ### Model definition
+
+A model instance needs the controller URL and either a session token or a
+username and password, all of which should come from vault rather than sitting
+inline in the definition:
 
 ```yaml
 type: "@dougschaefer/zededa"
@@ -100,14 +106,26 @@ fan-outs in `inventory` and `getStatus` cost one session, not one per kind.
 
 ## Methods
 
+The methods fall into three groups: reads, which never change anything on the
+controller; onboarding and node lifecycle; and applications and networking.
+Anything that changes an existing object defaults to a dry run, and the
+destructive variants also need `confirm`, as the tables note and as
+[Verify before destructive methods](#verify-before-destructive-methods) explains
+in full.
+
 ### Read
+
+The read methods cover the session itself, the tenant as a whole, individual
+nodes, and individual application instances. `inventory` and `fleetHealth` are
+the fan-out sweeps, and `mintSessionToken` is listed here because it belongs
+with `getSession`, although it does mint a new token.
 
 | Method                       | Description                                                                                                                                                                    |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `getSession`                 | Who the configured token authenticates as, and whether it is still valid                                                                                                       |
 | `mintSessionToken`           | Run the two-step login exchange for token rotation _(mutating)_                                                                                                                |
 | `getStatus`                  | Controller version, tenant identity, and top-level object counts (health check)                                                                                                |
-| `inventory`                  | **Fan-out** sweep of every object kind in one run — projects, hardware models and brands, nodes, apps, app instances, images, datastores, volumes, networks, network instances |
+| `inventory`                  | **Fan-out** sweep of every object kind in one run: projects, hardware models and brands, nodes, apps, app instances, images, datastores, volumes, networks, network instances |
 | `listNodes`                  | Edge nodes, filtered by name, project, or admin state, read from `pageNum` up to `maxPages`                                                                                    |
 | `getNode`                    | One node's full configuration, by id, name, or hardware serial                                                                                                                 |
 | `getNodeStatus`              | One node's runtime status and hardware/software info                                                                                                                           |
@@ -117,9 +135,9 @@ fan-outs in `inventory` and `getStatus` cost one session, not one per kind.
 | `listAppInstances`           | Application instances across the fleet                                                                                                                                         |
 | `getAppInstanceStatus`       | Runtime status for one application instance                                                                                                                                    |
 | `getAppInstanceLogs`         | Recent console/application logs for one instance                                                                                                                               |
-| `getNodeAttestation`         | One node's PCR attestation record — measured-boot evidence on TPM-backed nodes                                                                                                 |
+| `getNodeAttestation`         | One node's PCR attestation record, the measured-boot evidence on TPM-backed nodes                                                                                               |
 | `getNodeEdgeviewStatus`      | State of a node's EdgeView session, without starting or stopping it                                                                                                            |
-| `getNodeRawMetrics`          | One node's latest raw status metrics snapshot — a single-call health read                                                                                                      |
+| `getNodeRawMetrics`          | One node's latest raw status metrics snapshot, as a single-call health read                                                                                                    |
 | `listAppInstanceSnapshots`   | Snapshots of one application instance, plus one snapshot's state when `snapshotId` is set                                                                                      |
 | `getAppInstanceFlowlog`      | Network flow log for one instance: `mode` toptalkers (by bytes or packets) or classification                                                                                   |
 | `getAppInstanceEvents`       | Event timeline for one application instance, windowed by time and severity                                                                                                     |
@@ -127,6 +145,12 @@ fan-outs in `inventory` and `getStatus` cost one session, not one per kind.
 | `getAppInstanceOpaqueStatus` | Patch-envelope opaque status, base64-decoded to text and JSON where it parses                                                                                                  |
 
 ### Onboarding and node lifecycle
+
+These methods take a node from a record created before the hardware ships,
+through its single-use installer and first claim, to state changes, EVE-OS
+upgrades, debug access, and eventual deletion. Only `createNode` and
+`createSingleUseImage` run live by default, because they add objects rather
+than change existing ones.
 
 | Method                   | Description                                                                                                                            |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -143,6 +167,11 @@ fan-outs in `inventory` and `getStatus` cost one session, not one per kind.
 | `deleteNode`             | Delete a node record; it must be re-onboarded afterwards _(dryRun by default; needs `confirm`)_                                        |
 
 ### Applications and networking
+
+These methods deploy and manage workloads on a node, along with the network
+instances they attach to and the datastores and images they are pulled from.
+`apiRequest` is the generic passthrough for anything the dedicated methods do
+not cover.
 
 | Method                  | Description                                                                                                  |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -218,15 +247,15 @@ caught.
 with `createNode`, mint an installer bound to it, flash that image, and the
 hardware claims itself against that node on first boot with no console work on
 site. Combined with EVE-OS having no inbound ports, this replaces a truck roll
-with a shipping label — which is the practical argument for the platform on
+with a shipping label, and that is the practical argument for the platform on
 customer premises where there is an AV rack but no reachable network.
 
 ## Fan-out over loops
 
 `inventory` and `fleetHealth` each acquire the model lock once and produce all
 their output in a single execution. Reach for those rather than looping
-`listNodes` or `getNodeStatus` per target — parallel method runs against one
-model contend on the per-model lock and time out.
+`listNodes` or `getNodeStatus` per target, because parallel method runs
+against one model contend on the per-model lock and time out.
 
 ## Paging, retries, and failures
 
@@ -307,7 +336,9 @@ and JSON-escaped form.
 
 ## Upgrading to 2026.12.14.1
 
-`globalArguments` are unchanged, but stored data and some defaults changed.
+`globalArguments` are unchanged, but stored data and some defaults changed, so
+any workflow or CEL expression written against an earlier version should be
+checked against the list below before upgrading.
 
 - `sessionInfo.tokenSuffix` is now `sessionInfo.fingerprint`, so update any CEL
   that reads `.attributes.tokenSuffix`. `sessionInfo.expiresAt` is `null` when
@@ -355,4 +386,4 @@ specifications vendored in
 
 ## License
 
-MIT — see LICENSE.txt.
+MIT. See LICENSE.txt.
